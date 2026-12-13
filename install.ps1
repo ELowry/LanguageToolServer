@@ -26,21 +26,26 @@ catch {
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 	Write-Host "Requesting Admin privileges..." -ForegroundColor Yellow
 
-	if ($PSCommandPath -and (Test-Path$PSCommandPath)) {
-		$selfPath =$PSCommandPath
+	if (-not [string]::IsNullOrWhiteSpace($PSCommandPath) -and (Test-Path -LiteralPath $PSCommandPath)) {
+		$selfPath = (Resolve-Path -LiteralPath $PSCommandPath).Path
 	}
 	else {
 		$selfPath = "$env:TEMP\lt_install.ps1"
 		Invoke-WebRequest -Uri "$repoRoot/install.ps1" -OutFile $selfPath -UseBasicParsing -ErrorAction Stop
 	}
 
-	$elevatedArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$selfPath`" -TargetDir `"$TargetDir`" -TargetUser `"$TargetUser`""
+	# Encode command in Base64 so wt.exe and UAC never mangle quotes or spaces
+	$escapedSelf = $selfPath.Replace("'", "''")
+	$escapedDir = $TargetDir.Replace("'", "''")
+	$escapedUser = $TargetUser.Replace("'", "''")
+	$cmd = "& '$escapedSelf' -TargetDir '$escapedDir' -TargetUser '$escapedUser'"
+	$encodedCmd = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
 
 	try {
-		Start-Process "wt.exe" -ArgumentList "powershell.exe $elevatedArgs" -Verb RunAs -ErrorAction Stop
+		Start-Process "wt.exe" -ArgumentList "-- powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encodedCmd" -Verb RunAs -ErrorAction Stop
 	}
 	catch {
-		Start-Process "powershell.exe" -Verb RunAs -ArgumentList $elevatedArgs
+		Start-Process "powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encodedCmd" -Verb RunAs
 	}
 	exit
 }
@@ -53,9 +58,9 @@ if (-not (Test-Path $TargetDir)) {
 
 # Copy local scripts when run from a local repo folder, otherwise download from GitHub
 try {
-	$localSourceDir = if ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else {$null }
+	$localSourceDir = if (-not [string]::IsNullOrWhiteSpace($PSCommandPath)) { Split-Path -Parent $PSCommandPath } else { $null }
 
-	if ($localSourceDir -and ($localSourceDir -ne$env:TEMP) -and (Test-Path "$localSourceDir\update.ps1") -and (Test-Path "$localSourceDir\start-languagetoolserver.ps1")) {
+	if ($localSourceDir -and ($localSourceDir -ne $env:TEMP) -and (Test-Path "$localSourceDir\update.ps1") -and (Test-Path "$localSourceDir\start-languagetoolserver.ps1")) {
 		Write-Host "Copying scripts from local folder: $localSourceDir"
 		Copy-Item -Path "$localSourceDir\update.ps1" -Destination "$TargetDir\update.ps1" -Force
 		Copy-Item -Path "$localSourceDir\start-languagetoolserver.ps1" -Destination "$TargetDir\start-languagetoolserver.ps1" -Force
@@ -82,7 +87,6 @@ try {
 			}
 		}
 
-		# Clear commit_date.txt so update.ps1 records the exact remote commit timestamp on launch
 		if (Test-Path "$TargetDir\commit_date.txt") {
 			Remove-Item -Path "$TargetDir\commit_date.txt" -Force -ErrorAction SilentlyContinue
 		}
@@ -94,26 +98,25 @@ catch {
 	exit 1
 }
 
-# Create hidden VBS launcher and scheduled task
-Write-Host "Creating invisible launcher..."
-$vbsPath = "$TargetDir\launch.vbs"
-$updaterPath = "$TargetDir\update.ps1"
-
-$vbsContent = @"
-Set WshShell = CreateObject("WScript.Shell")
-WshShell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$updaterPath""", 0, False
-"@
-Set-Content -Path $vbsPath -Value$vbsContent -Encoding Ascii
-
+# Create scheduled task using native headless conhost
 Write-Host "Creating Scheduled Task..."
-$action = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"$vbsPath`""
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $TargetUser$principal = New-ScheduledTaskPrincipal -UserId $TargetUser -LogonType Interactive -RunLevel Highest$settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+$updaterPath = "$TargetDir\update.ps1"
+$legacyVbs = "$TargetDir\launch.vbs"
+if (Test-Path $legacyVbs) {
+	Remove-Item -Path $legacyVbs -Force -ErrorAction SilentlyContinue
+}
+
+$psArgs = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$updaterPath`""
+$action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument $psArgs -WorkingDirectory $TargetDir
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $TargetUser
+$principal = New-ScheduledTaskPrincipal -UserId $TargetUser -LogonType Interactive -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
 
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $taskName -Trigger $trigger -Action$action -Principal $principal -Settings$settings | Out-Null
+Register-ScheduledTask -TaskName $taskName -Trigger $trigger -Action $action -Principal $principal -Settings $settings | Out-Null
 
 # Start the task right away
 Write-Host "Installation Complete! Starting server in the background..." -ForegroundColor Green
 Start-ScheduledTask -TaskName $taskName
-Start-Sleep -Seconds 3
+Start-Sleep -Seconds 5
 exit 0

@@ -2,7 +2,8 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 # Configuration
-$rootDir = $PSScriptRoot$repoOwner = "ELowry"
+$rootDir = $PSScriptRoot
+$repoOwner = "ELowry"
 $repoName = "LanguageToolServer"
 $branch = "main"
 
@@ -14,15 +15,16 @@ $apiUrl = "https://api.github.com/repos/$repoOwner/$repoName/commits/$branch"
 $localDate = [datetimeoffset]::Parse("1970-01-01T00:00:00Z", [System.Globalization.CultureInfo]::InvariantCulture)
 
 if (Test-Path $versionFile) {
-	$rawLocal = Get-Content -Path$versionFile -Raw -ErrorAction SilentlyContinue
-	if (-not [string]::IsNullOrWhiteSpace($rawLocal)) {$parsedLocal = [datetimeoffset]::MinValue
+	$rawLocal = Get-Content -Path $versionFile -Raw -ErrorAction SilentlyContinue
+	if (-not [string]::IsNullOrWhiteSpace($rawLocal)) {
+		$parsedLocal = [datetimeoffset]::MinValue
 		if ([datetimeoffset]::TryParse(
 				$rawLocal.Trim(),
 				[System.Globalization.CultureInfo]::InvariantCulture,
 				[System.Globalization.DateTimeStyles]::AssumeUniversal,
 				[ref]$parsedLocal
 			)) {
-			$localDate =$parsedLocal
+			$localDate = $parsedLocal
 		}
 	}
 }
@@ -34,9 +36,9 @@ try {
 		"Accept"     = "application/vnd.github+json"
 	}
 
-	$commitInfo = Invoke-RestMethod -Uri $apiUrl -Headers$headers -TimeoutSec 10 -ErrorAction Stop
-	$commitSha =$commitInfo.sha
-	$rawRemoteDate =$commitInfo.commit.committer.date
+	$commitInfo = Invoke-RestMethod -Uri $apiUrl -Headers $headers -TimeoutSec 10 -ErrorAction Stop
+	$commitSha = $commitInfo.sha
+	$rawRemoteDate = $commitInfo.commit.committer.date
 
 	if ($rawRemoteDate -is [datetime]) {
 		$remoteDate = [datetimeoffset]$rawRemoteDate.ToUniversalTime()
@@ -45,7 +47,7 @@ try {
 		$remoteDate = [datetimeoffset]::Parse("$rawRemoteDate", [System.Globalization.CultureInfo]::InvariantCulture)
 	}
 
-	if ($remoteDate -gt$localDate) {
+	if ($remoteDate -gt $localDate) {
 		Write-Output "Newer commit found ($commitSha). Updating scripts..."
 
 		$rawBase = "https://raw.githubusercontent.com/$repoOwner/$repoName/$commitSha"
@@ -54,13 +56,13 @@ try {
 			"update.ps1"
 		)
 
-		foreach ($file in$filesToUpdate) {
+		foreach ($file in $filesToUpdate) {
 			$tempFile = "$rootDir\$file.tmp"
 			$destFile = "$rootDir\$file"
 
 			Invoke-WebRequest -Uri "$rawBase/$file" -OutFile $tempFile -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop
 			if ((Get-Item $tempFile).Length -gt 0) {
-				Move-Item -Path $tempFile -Destination$destFile -Force
+				Move-Item -Path $tempFile -Destination $destFile -Force
 			}
 			else {
 				Remove-Item -Path $tempFile -Force -ErrorAction SilentlyContinue
@@ -78,9 +80,9 @@ try {
 			}
 		}
 
-		$isoUtc =$remoteDate.UtcDateTime.ToString("o")
-		Set-Content -Path $versionFile -Value$isoUtc -Encoding Ascii -NoNewline
-		"$(Get-Date -Format 'o') - Updated to$commitSha ($isoUtc)" \vert{} Out-File -FilePath $updateLog -Append -Encoding utf8
+		$isoUtc = $remoteDate.UtcDateTime.ToString("o")
+		Set-Content -Path $versionFile -Value $isoUtc -Encoding Ascii -NoNewline
+		"$(Get-Date -Format 'o') - Updated to $commitSha ($isoUtc)" | Out-File -FilePath $updateLog -Append -Encoding utf8
 	}
 	else {
 		Write-Output "Scripts are already up to date ($($localDate.UtcDateTime.ToString('o')))."
@@ -88,7 +90,7 @@ try {
 }
 catch {
 	Get-ChildItem -Path $rootDir -Filter "*.tmp" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-	"$(Get-Date -Format 'o') - Update check skipped:$($_.Exception.Message)" \vert{} Out-File -FilePath $updateLog -Append -Encoding utf8
+	"$(Get-Date -Format 'o') - Update check skipped: $($_.Exception.Message)" | Out-File -FilePath $updateLog -Append -Encoding utf8
 	Write-Warning "Self-update check failed: $($_.Exception.Message). Running existing local scripts."
 }
 

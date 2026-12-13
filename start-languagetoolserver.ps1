@@ -25,8 +25,8 @@ catch {
 
 # Stop existing server instance
 try {
-	$runningInstances = Get-CimInstance Win32_Process -Filter "Name = 'javaw.exe'" | Where-Object {
-		$_.CommandLine -like "*languagetool-server.jar*"
+	$runningInstances = Get-CimInstance Win32_Process | Where-Object {
+		$_.Name -in @('javaw.exe', 'java.exe') -and $_.CommandLine -like "*languagetool-server.jar*"
 	}
 	if ($runningInstances) {
 		Write-Output "Stopping existing LanguageTool server instances..."
@@ -48,7 +48,7 @@ $machinePath = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
 $userPath = [System.Environment]::GetEnvironmentVariable("Path", "User")
 $env:Path = ($machinePath, $userPath, $env:Path -join ';')
 
-# Check Windows Registry (64-bit, 32-bit, Adoptium, JavaSoft, and Uninstall entries)
+# Check Windows Registry for installed Java runtimes
 $regPaths = @(
 	"HKLM:\SOFTWARE\Eclipse Adoptium\*\*\hotspot\MSI",
 	"HKLM:\SOFTWARE\Eclipse Foundation\*\*\hotspot\MSI",
@@ -257,7 +257,7 @@ finally {
 	}
 }
 
-# Start server
+# Start server detached from Task Scheduler job object
 if (-not (Test-Path $serverDir)) {
 	Write-Error "Server directory missing. Cannot start."
 	exit 1
@@ -268,25 +268,38 @@ $jarFile = Get-ChildItem -Path $serverDir -Filter "languagetool-server.jar" | Se
 if ($jarFile) {
 	Write-Host "Starting LanguageTool Server..." -ForegroundColor Cyan
 
-	$startArgs = '-cp "languagetool-server.jar;libs/*" org.languagetool.server.HTTPServer --config "' + $serverProps + '" --port ' + $port + ' --allow-origin "*"'
+	$errorLog = "$rootDir\error.log"
+	$javaCmd = "`"`"$bestJavaw`" -cp `"languagetool-server.jar;libs/*`" org.languagetool.server.HTTPServer --config `"$serverProps`" --port $port --allow-origin `"*`" 2> `"$errorLog`"`""
+	$fullCmd = "cmd.exe /d /s /c $javaCmd"
 
-	$process = Start-Process -FilePath $bestJavaw -ArgumentList $startArgs -WorkingDirectory $serverDir -RedirectStandardError "$rootDir\error.log" -WindowStyle Hidden -PassThru
+	$startupInfo = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+	$createResult = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+		CommandLine = $fullCmd
+		CurrentDirectory = $serverDir
+		ProcessStartupInformation = $startupInfo
+	}
 
-	Write-Host "Waiting for server to initialize..." -NoNewline
-	Start-Sleep -Seconds 5
-	Write-Host " Done."
-
-	if ($process.HasExited) {
-		Write-Error "Server process crashed immediately. Check the 'error.log' file in your folder for the exact Java error."
+	if ($createResult.ReturnValue -ne 0) {
+		Write-Error "Failed to spawn server process (WMI code $($createResult.ReturnValue))."
 		exit 1
 	}
 
-	try {
-		Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop | Out-Null
+	Write-Host "Waiting for server to initialize..." -NoNewline
+	$listening = $false
+	for ($i = 0; $i -lt 15; $i++) {
+		Start-Sleep -Seconds 1
+		if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+			$listening = $true
+			break
+		}
+	}
+	Write-Host " Done."
+
+	if ($listening) {
 		Write-Host "SUCCESS: Server is up and listening on port $port" -ForegroundColor Green
 	}
-	catch {
-		Write-Warning "Server process is running, but port $port is not yet responding."
+	else {
+		Write-Warning "Server process started, but port $port is not responding yet. Check '$errorLog' if it fails to come up."
 	}
 }
 else {
